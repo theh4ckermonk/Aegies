@@ -96,8 +96,12 @@ export default function TimelinePage() {
                           {event.event_type.replace(/_/g, ' ')}
                         </span>
                         {event.severity && (
-                          <span className={cn('cyber-badge text-[10px]', getStatusColor(event.severity))}>
-                            {getSeverityIcon(event.severity)} {event.severity}
+                          <span className={cn('cyber-badge text-[10px] inline-flex items-center gap-1.5', getStatusColor(event.severity))}>
+                            <span className={cn(
+                              'w-1.5 h-1.5 rounded-full',
+                              event.severity === 'critical' ? 'bg-[#ef4444]' : event.severity === 'high' ? 'bg-[#eab308]' : event.severity === 'low' ? 'bg-[#22c55e]' : 'bg-[#3b82f6]'
+                            )} />
+                            {event.severity}
                           </span>
                         )}
                       </div>

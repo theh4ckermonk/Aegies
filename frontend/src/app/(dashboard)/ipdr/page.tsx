@@ -1,36 +1,152 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import {
   BarChart3, Upload, Phone, MessageSquare, Wifi, MapPin, Clock,
-  AlertTriangle, TrendingUp, Download, Filter, ArrowUpDown, Trash2, Search
+  AlertTriangle, TrendingUp, Download, Filter, ArrowUpDown, Trash2, Search, UploadCloud,
+  ChevronLeft, ChevronRight, FileCheck2, Activity, PhoneCall, Users, Smartphone, Save, FileText, Loader2
 } from 'lucide-react';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import {
+  Chart as ChartJS,
+  CategoryScale,
+  LinearScale,
+  BarElement,
+  Tooltip as ChartTooltip,
+  Legend,
+} from 'chart.js';
+import { Bar } from 'react-chartjs-2';
+
+ChartJS.register(CategoryScale, LinearScale, BarElement, ChartTooltip, Legend);
 import { cn, formatDateTime, getStatusColor } from '@/lib/utils';
-import { mockIPDR } from '@/data/mock-data';
+import { getActiveCase, setActiveCase, DEFAULT_ACTIVE_CASE, ActiveCaseContext } from '@/lib/case-context';
+import CaseSelector, { IPDR_DATA_CHANGED_EVENT } from '@/components/ipdr/CaseSelector';
+import toast from 'react-hot-toast';
 
 import { useVirtualizer } from '@tanstack/react-virtual';
 
 export default function IPDRPage() {
   const [activeView, setActiveView] = useState<'table' | 'analysis'>('table');
   const [searchQuery, setSearchQuery] = useState('');
-  const [records, setRecords] = useState(mockIPDR);
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [operatorFilter, setOperatorFilter] = useState('all');
+  const [page, setPage] = useState(1);
+  const [totalBackendRecords, setTotalBackendRecords] = useState(0);
+  const [records, setRecords] = useState<any[]>([]);
+  const [loadingRecords, setLoadingRecords] = useState(true);
+  const [caseSummary, setCaseSummary] = useState<any>(null);
+  const [activeCaseId, setActiveCaseId] = useState('case-001');
   const [isUploading, setIsUploading] = useState(false);
+  const [isSavingEvidence, setIsSavingEvidence] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
-  // Load from localStorage on initial render
-  React.useEffect(() => {
-    const saved = localStorage.getItem('ciip_ipdr_records');
-    if (saved) {
-      try {
-        setRecords(JSON.parse(saved));
-      } catch (e) {
-        console.error('Failed to parse saved records', e);
+  const handleSaveToEvidence = async () => {
+    setIsSavingEvidence(true);
+    try {
+      const backendBase = process.env.NEXT_PUBLIC_BACKEND_URL || '';
+      const res = await fetch(`${backendBase}/api/v1/ipdr/cases/${activeCaseId}/save-evidence`, {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `Failed to save evidence (${res.status})`);
       }
+      const data = await res.json();
+      const newItems: any[] = data.items || [];
+
+      // Sync with localStorage evidence_list so /cases, /cases/[id], and /evidence show it immediately
+      const existingRaw = localStorage.getItem('evidence_list');
+      let existingList: any[] = [];
+      if (existingRaw) {
+        try {
+          existingList = JSON.parse(existingRaw);
+        } catch {
+          existingList = [];
+        }
+      }
+      const seenIds = new Set(existingList.map((e: any) => `${e.case_id}:${e.sha256_hash || e.id}`));
+      const merged = [
+        ...newItems.filter((item) => !seenIds.has(`${item.case_id}:${item.sha256_hash || item.id}`)),
+        ...existingList,
+      ];
+      localStorage.setItem('evidence_list', JSON.stringify(merged));
+      window.dispatchEvent(new Event('storage'));
+
+      toast.success(`Saved ${newItems.length} IPDR file(s) to Case Evidence`);
+    } catch (e: any) {
+      toast.error(e?.message || 'Failed to save IPDR data to Case Evidence');
+    } finally {
+      setIsSavingEvidence(false);
     }
+  };
+
+  const loadBackendData = React.useCallback(async (caseId: string, pg = 1, cat = 'all', op = 'all', q = '') => {
+    try {
+      const params = new URLSearchParams({
+        page: String(pg),
+        limit: '500',
+        category: cat,
+        operator: op,
+      });
+      if (q.trim()) params.set('search', q.trim());
+
+      const [sumRes, recRes] = await Promise.all([
+        fetch(`/api/v1/ipdr/cases/${caseId}/summary`, { cache: 'no-store' }),
+        fetch(`/api/v1/ipdr/cases/${caseId}/records?${params.toString()}`, { cache: 'no-store' }),
+      ]);
+      if (sumRes.ok && recRes.ok) {
+        const sumData = await sumRes.json();
+        const recData = await recRes.json();
+        setCaseSummary(sumData);
+        setTotalBackendRecords(recData.total || 0);
+        setRecords(recData.items || []);
+        return true;
+      }
+    } catch {
+      // ignore
+    }
+    return false;
   }, []);
 
-  const removeRecord = (id: string) => {
+  React.useEffect(() => {
+    const active = getActiveCase();
+    setActiveCaseId(active.id);
+    loadBackendData(active.id, 1, 'all', 'all', '').finally(() => {
+      setLoadingRecords(false);
+    });
+  }, [loadBackendData]);
+
+  // Re-query backend when filters/page change if case has backend records
+  React.useEffect(() => {
+    if (caseSummary?.total_records > 0) {
+      setLoadingRecords(true);
+      loadBackendData(activeCaseId, page, categoryFilter, operatorFilter, searchQuery).finally(() => {
+        setLoadingRecords(false);
+      });
+    }
+  }, [activeCaseId, page, categoryFilter, operatorFilter, searchQuery, caseSummary?.total_records, loadBackendData]);
+
+  const handleCaseSwitch = async (ctx: ActiveCaseContext) => {
+    setActiveCaseId(ctx.id);
+    setPage(1);
+    setLoadingRecords(true);
+    await loadBackendData(ctx.id, 1, categoryFilter, operatorFilter, searchQuery);
+    setLoadingRecords(false);
+  };
+
+  const removeRecord = async (id: string) => {
+    if (caseSummary?.total_records > 0) {
+      const backendBase = process.env.NEXT_PUBLIC_BACKEND_URL || '';
+      const res = await fetch(`${backendBase}/api/v1/ipdr/cases/${activeCaseId}/records/${id}`, { method: 'DELETE' });
+      if (!res.ok) {
+        toast.error('Failed to delete record from backend.');
+        return;
+      }
+      setTotalBackendRecords((n) => Math.max(0, n - 1));
+    }
     setRecords(prev => {
       const newRecords = prev.filter(r => r.id !== id);
       localStorage.setItem('ciip_ipdr_records', JSON.stringify(newRecords));
@@ -38,9 +154,25 @@ export default function IPDRPage() {
     });
   };
 
-  const removeAllRecords = () => {
-    setRecords([]);
-    localStorage.removeItem('ciip_ipdr_records');
+  const removeAllRecords = async () => {
+    setIsUploading(true);
+    try {
+      const backendBase = process.env.NEXT_PUBLIC_BACKEND_URL || '';
+      const res = await fetch(`${backendBase}/api/v1/ipdr/cases/${activeCaseId}/records`, { method: 'DELETE' });
+      if (!res.ok) {
+        toast.error('Failed to clear records from backend.');
+        return;
+      }
+      setCaseSummary(null);
+      setTotalBackendRecords(0);
+      setRecords([]);
+      localStorage.setItem('ciip_ipdr_records', JSON.stringify([]));
+      window.dispatchEvent(new Event(IPDR_DATA_CHANGED_EVENT));
+    } catch (e: any) {
+      toast.error(`Failed to clear records: ${e?.message || 'Unknown error'}`);
+    } finally {
+      setIsUploading(false);
+    }
   };
 
   const filteredRecords = React.useMemo(() => {
@@ -138,81 +270,83 @@ export default function IPDRPage() {
       });
     }
 
-    return { topContacts, maxCalls, recentMovements, patterns };
+    const hourlyCounts = Array(24).fill(0);
+    filteredRecords.forEach(r => {
+      if (r.start_time) {
+        const h = new Date(r.start_time).getHours();
+        if (!Number.isNaN(h)) hourlyCounts[h]++;
+      }
+    });
+
+    const voipHits = filteredRecords.filter(r => r.app_category === 'voip').length;
+    const vpnHits = filteredRecords.filter(r => r.app_category === 'vpn').length;
+
+    const patternMetrics = {
+      lateNight: lateCalls.length,
+      longDuration: longCalls.length,
+      towerSwitches: cellMovements.length,
+      voipHits,
+      vpnHits,
+    };
+
+    return { topContacts, maxCalls, recentMovements, patterns, hourlyCounts, patternMetrics };
   }, [filteredRecords]);
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
 
-    if (!file.name.toLowerCase().endsWith('.csv')) {
-      alert('Only CSV files are supported.');
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
+    const validFiles = Array.from(files).filter((f) => /\.(csv|xlsx|xlsm)$/i.test(f.name));
+    if (validFiles.length === 0) {
+      toast.error('Only CSV or XLSX files are supported.');
+      if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
 
     setIsUploading(true);
     setUploadProgress(30);
-    
+
     try {
-      const text = await file.text();
-      setUploadProgress(60);
-      
-      const lines = text.split('\n').filter(l => l.trim().length > 0);
-      if (lines.length <= 1) {
-        alert('CSV file appears to be empty or only contains headers.');
-        return;
-      }
-      
-      const headers = lines[0].toLowerCase().split(',').map(h => h.trim());
-      const parsedRecords = lines.slice(1).map((line, i) => {
-        const values = line.split(',').map(v => v.trim());
-        const record: any = {
-          id: `imported-${Date.now()}-${i}`
-        };
-        
-        headers.forEach((header, index) => {
-          const val = values[index];
-          if (header.includes('source_ip') || header === 'src_ip') record.source_ip = val;
-          else if (header.includes('dest_ip') || header === 'dst_ip') record.destination_ip = val;
-          else if (header.includes('source') || header === 'src') record.source_number = val;
-          else if (header.includes('dest') || header === 'dst') record.destination_number = val;
-          else if (header.includes('type')) record.call_type = val;
-          else if (header.includes('start') || header === 'timestamp') record.start_time = val;
-          else if (header.includes('duration')) record.duration_seconds = parseInt(val) || 0;
-          else if (header.includes('cell')) record.cell_id = val;
-          else if (header.includes('loc')) record.cell_location = val;
-          else if (header.includes('imei')) record.imei = val;
-        });
-        
-        // Fallbacks if mapping failed
-        if (!record.source_number && values[0]) record.source_number = values[0];
-        if (!record.destination_number && values[1]) record.destination_number = values[1];
-        if (!record.call_type && values[2]) record.call_type = values[2];
-        if (!record.start_time && values[3]) record.start_time = values[3];
-        if (record.duration_seconds === undefined && values[4]) record.duration_seconds = parseInt(values[4]) || 0;
-        
-        return record;
+      const formData = new FormData();
+      formData.append('case_id', activeCaseId);
+      validFiles.forEach((f) => formData.append('files', f, f.name));
+
+      setUploadProgress(65);
+      const backendBase = process.env.NEXT_PUBLIC_BACKEND_URL || '';
+      const res = await fetch(`${backendBase}/api/v1/ipdr/upload`, {
+        method: 'POST',
+        body: formData,
       });
-      
-      setUploadProgress(100);
-      
-      if (parsedRecords.length > 0) {
-        setRecords(prev => {
-          const newRecords = [...prev, ...parsedRecords];
-          localStorage.setItem('ciip_ipdr_records', JSON.stringify(newRecords));
-          return newRecords;
-        });
-        alert(`Successfully imported ${parsedRecords.length} records.`);
-      } else {
-        alert('No valid records could be parsed from the CSV.');
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText || `Upload failed (${res.status})`);
       }
-      
+
+      const data = await res.json();
+      setUploadProgress(100);
+
+      const [sumRes, recRes] = await Promise.all([
+        fetch(`/api/v1/ipdr/cases/${activeCaseId}/summary`, { cache: 'no-store' }),
+        fetch(`/api/v1/ipdr/cases/${activeCaseId}/records?page=1&limit=500`, { cache: 'no-store' }),
+      ]);
+      if (sumRes.ok && recRes.ok) {
+        const sumData = await sumRes.json();
+        const recData = await recRes.json();
+        setCaseSummary(sumData);
+        setRecords(recData.items || []);
+      }
+
+      const dupFiles = (data.files || []).filter((f: any) => f.status === 'duplicate').length;
+      if (data.records_inserted > 0) {
+        toast.success(`Successfully imported ${data.records_inserted} records (${data.duplicates_skipped} duplicates skipped).`);
+      } else if (dupFiles > 0) {
+        toast.error('This file is already loaded in the active case (SHA-256 duplicate).');
+      } else {
+        toast.error('No new records were found in the uploaded file(s).');
+      }
     } catch (error: any) {
       console.error(error);
-      alert(`Upload failed: ${error.message || 'Unknown error'}`);
+      toast.error(`Upload failed: ${error.message || 'Unknown error'}`);
     } finally {
       setIsUploading(false);
       setUploadProgress(0);
@@ -224,7 +358,7 @@ export default function IPDRPage() {
 
   const exportReport = () => {
     if (filteredRecords.length === 0) {
-      alert("No records to export.");
+      toast.error("No records to export.");
       return;
     }
 
@@ -326,6 +460,73 @@ export default function IPDRPage() {
     URL.revokeObjectURL(url);
   };
 
+  const exportPdfReport = () => {
+    if (filteredRecords.length === 0 && !caseSummary?.total_records) {
+      toast.error('No records to export.');
+      return;
+    }
+
+    const active = getActiveCase();
+    const doc = new jsPDF({ orientation: 'landscape' });
+
+    doc.setFontSize(18);
+    doc.text('AEGIS / CIIP — IPDR Forensic Analysis Report', 14, 18);
+    doc.setFontSize(10);
+    doc.setTextColor(100);
+    doc.text(`Case: ${active.case_number} (${active.id})  |  Generated: ${new Date().toLocaleString()}`, 14, 25);
+
+    autoTable(doc, {
+      startY: 31,
+      head: [['Total Records', 'Unique MSISDNs', 'Files Loaded', 'Duration (Page)', 'Late Night Calls (Page)']],
+      body: [[
+        String((caseSummary?.total_records ?? callStats.total).toLocaleString()),
+        String((caseSummary?.unique_msisdns ?? callStats.uniqueNumbers).toLocaleString()),
+        String(caseSummary?.files_loaded ?? 1),
+        `${Math.round(callStats.totalDuration / 60)}m`,
+        String(callStats.lateNightCalls),
+      ]],
+      theme: 'grid',
+      headStyles: { fillColor: [14, 116, 144] },
+    });
+
+    const afterSummaryY = (doc as any).lastAutoTable.finalY + 8;
+    doc.setFontSize(12);
+    doc.setTextColor(0);
+    doc.text('Suspicious Patterns & Top Contacts', 14, afterSummaryY);
+
+    autoTable(doc, {
+      startY: afterSummaryY + 4,
+      head: [['Pattern', 'Risk', 'Details']],
+      body: analysisData.patterns.map((p) => [p.pattern, p.risk.toUpperCase(), p.details]),
+      theme: 'grid',
+      headStyles: { fillColor: [180, 83, 9] },
+    });
+
+    const afterPatternsY = (doc as any).lastAutoTable.finalY + 8;
+    doc.setFontSize(12);
+    doc.text(`IPDR / CDR Records (Top ${Math.min(100, filteredRecords.length)} shown)`, 14, afterPatternsY);
+
+    autoTable(doc, {
+      startY: afterPatternsY + 4,
+      head: [['Source / MSISDN', 'Destination', 'Type / App', 'Start Time', 'Duration', 'Cell ID', 'IMEI']],
+      body: filteredRecords.slice(0, 100).map((r) => [
+        r.source_number || 'Unknown',
+        `${r.destination_number || '-'}${r.destination_port ? ':' + r.destination_port : ''}`,
+        r.app_name || r.app_category || r.call_type || '-',
+        r.start_time ? formatDateTime(r.start_time) : '-',
+        `${r.duration_seconds || 0}s`,
+        r.cell_id || '-',
+        r.imei || '-',
+      ]),
+      theme: 'striped',
+      styles: { fontSize: 8 },
+      headStyles: { fillColor: [15, 23, 42] },
+    });
+
+    doc.save(`CIIP_IPDR_Report_${active.case_number}_${Date.now()}.pdf`);
+    toast.success('PDF report downloaded');
+  };
+
   const parentRef = React.useRef<HTMLDivElement>(null);
   const rowVirtualizer = useVirtualizer({
     count: filteredRecords.length,
@@ -335,28 +536,48 @@ export default function IPDRPage() {
   });
 
   return (
-    <div suppressHydrationWarning className="space-y-6 animate-in">
+    <div suppressHydrationWarning className="space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#1f232d]">
         <div>
-          <h1 className="text-2xl font-bold text-white flex items-center gap-3">
-            <BarChart3 className="w-7 h-7 text-cyber-accent" />
+          <h1 className="text-xl font-semibold tracking-tight text-white flex items-center gap-2.5">
+            <BarChart3 className="w-5 h-5 text-[#3b82f6]" />
             IPDR Analyzer
           </h1>
-          <p className="text-sm text-cyber-muted mt-1">IP Detail Records & Call Data Record analysis</p>
+          <p className="text-xs font-mono text-[#9ca3af] mt-1">
+            {caseSummary?.total_records > 0
+              ? `${caseSummary.files_loaded} file(s) · ${caseSummary.total_records.toLocaleString()} records · ${caseSummary.unique_msisdns} MSISDN(s)`
+              : 'IP Detail Records & Call Data Record analysis'}
+          </p>
         </div>
         <div className="flex flex-col gap-2 items-end">
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2 items-center">
+            <CaseSelector onChange={handleCaseSwitch} />
+            <Link href="/ipdr/upload" className="cyber-btn-secondary text-sm flex items-center gap-1.5">
+              <UploadCloud className="w-4 h-4 text-cyber-accent" /> Upload Data
+            </Link>
             <button className="cyber-btn-secondary text-sm text-red-400 hover:text-red-300 border-red-900/30 hover:border-red-500/50 hover:bg-red-900/20" onClick={removeAllRecords}>
               <Trash2 className="w-4 h-4" /> Remove All
             </button>
             <button className="cyber-btn-secondary text-sm" onClick={exportReport}>
               <Download className="w-4 h-4" /> Export
             </button>
+            <button className="cyber-btn-secondary text-sm text-cyan-300 border-cyan-500/30" onClick={exportPdfReport}>
+              <FileText className="w-4 h-4" /> Export PDF
+            </button>
+            <button
+              className="cyber-btn-secondary text-sm text-emerald-400 hover:text-emerald-300 border-emerald-500/30 hover:border-emerald-400/60"
+              onClick={handleSaveToEvidence}
+              disabled={isSavingEvidence || (totalBackendRecords === 0 && records.length === 0)}
+              title="Save loaded IPDR dataset to Case Evidence"
+            >
+              <Save className="w-4 h-4" /> {isSavingEvidence ? 'Saving...' : 'Save to Evidence'}
+            </button>
             
             <input 
               type="file" 
-              accept=".csv" 
+              accept=".csv,.xlsx,.xlsm" 
+              multiple
               className="hidden" 
               ref={fileInputRef} 
               onChange={handleImport} 
@@ -384,10 +605,10 @@ export default function IPDRPage() {
       {/* Stats */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
-          { label: 'Total Records', value: callStats.total, icon: Phone, color: 'text-cyan-400' },
-          { label: 'Unique Numbers', value: callStats.uniqueNumbers, icon: MessageSquare, color: 'text-purple-400' },
-          { label: 'Total Duration', value: `${Math.round(callStats.totalDuration / 60)}m`, icon: Clock, color: 'text-amber-400' },
-          { label: 'Late Night Calls', value: callStats.lateNightCalls, icon: AlertTriangle, color: 'text-red-400' },
+          { label: 'Total Records', value: (caseSummary?.total_records ?? callStats.total).toLocaleString(), icon: Phone, color: 'text-cyan-400' },
+          { label: 'Unique Numbers', value: (caseSummary?.unique_msisdns ?? callStats.uniqueNumbers).toLocaleString(), icon: MessageSquare, color: 'text-purple-400' },
+          { label: 'Total Duration (Page)', value: `${Math.round(callStats.totalDuration / 60)}m`, icon: Clock, color: 'text-amber-400' },
+          { label: 'Late Night Calls (Page)', value: callStats.lateNightCalls, icon: AlertTriangle, color: 'text-red-400' },
         ].map(stat => {
           const Icon = stat.icon;
           return (
@@ -404,8 +625,33 @@ export default function IPDRPage() {
         })}
       </div>
 
-      {/* Controls: View Toggle & Search */}
-      <div className="flex items-center justify-between gap-4">
+      {/* Quick Core Sub-page Links */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        {[
+          { label: 'Activity Analysis', href: '/ipdr/activity', icon: Activity, desc: 'Per-subscriber timeline' },
+          { label: 'VOIP Analysis', href: '/ipdr/voip', icon: PhoneCall, desc: 'WhatsApp, Meet, Telegram' },
+          { label: 'B-Party Detection', href: '/ipdr/b-party', icon: Users, desc: 'Cross-match numbers' },
+          { label: 'Device Change', href: '/ipdr/device-change', icon: Smartphone, desc: 'IMEI & IMSI switches' },
+        ].map((nav) => {
+          const NavIcon = nav.icon;
+          return (
+            <Link
+              key={nav.href}
+              href={nav.href}
+              className="cyber-card-flat py-3 px-4 hover:border-cyber-accent/40 transition-colors flex items-center gap-3 group"
+            >
+              <NavIcon className="w-4 h-4 text-cyber-accent flex-shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-white group-hover:text-cyber-accent truncate">{nav.label}</p>
+                <p className="text-[10px] text-cyber-muted truncate">{nav.desc}</p>
+              </div>
+            </Link>
+          );
+        })}
+      </div>
+
+      {/* Controls: View Toggle, Category/Operator Filters & Search */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex gap-1 bg-cyber-surface rounded-lg p-1 w-fit">
           <button
             onClick={() => setActiveView('table')}
@@ -425,19 +671,54 @@ export default function IPDRPage() {
           </button>
         </div>
 
+        <div className="flex flex-wrap items-center gap-2">
+          {['all', 'voip', 'vpn', 'web', 'apps', 'crypto', 'other'].map((cat) => (
+            <button
+              key={cat}
+              onClick={() => { setCategoryFilter(cat); setPage(1); }}
+              className={cn(
+                'px-2.5 py-1.5 rounded-md text-[11px] font-medium uppercase border transition-colors',
+                categoryFilter === cat
+                  ? 'bg-cyber-accent/15 text-cyber-accent border-cyber-accent/40'
+                  : 'bg-cyber-surface text-cyber-muted border-cyber-border hover:text-white'
+              )}
+            >
+              {cat}
+            </button>
+          ))}
+          <select
+            value={operatorFilter}
+            onChange={(e) => { setOperatorFilter(e.target.value); setPage(1); }}
+            className="bg-cyber-surface border border-cyber-border rounded-md px-2.5 py-1.5 text-xs text-cyber-text"
+          >
+            <option value="all">All Operators</option>
+            <option value="airtel">Airtel</option>
+            <option value="jio">Jio</option>
+            <option value="vi">Vi</option>
+            <option value="unknown">Generic</option>
+          </select>
+        </div>
+
         <div className="relative">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-cyber-muted" />
           <input
             type="text"
-            placeholder="Search numbers..."
+            placeholder="Search numbers, IPs, apps..."
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="pl-9 pr-4 py-2 bg-cyber-surface border border-cyber-border rounded-md text-sm text-cyber-text focus:outline-none focus:border-cyber-accent min-w-[250px]"
+            onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
+            className="pl-9 pr-4 py-2 bg-cyber-surface border border-cyber-border rounded-md text-sm text-cyber-text focus:outline-none focus:border-cyber-accent min-w-[230px]"
           />
         </div>
       </div>
 
-      {activeView === 'table' ? (
+      {loadingRecords || isUploading ? (
+        <div className="cyber-card-flat flex flex-col items-center justify-center h-[420px] space-y-4">
+          <Loader2 className="w-10 h-10 text-cyber-accent animate-spin" />
+          <p className="text-sm text-cyber-muted animate-pulse font-mono">
+            {isUploading ? 'Processing IPDR / CDR dataset...' : 'Loading IPDR records & pattern analytics...'}
+          </p>
+        </div>
+      ) : activeView === 'table' ? (
         /* Records Table */
         <div className="cyber-card-flat p-0 flex flex-col h-[600px] border border-cyber-border rounded-xl">
           {/* Custom Table Header */}
@@ -470,15 +751,29 @@ export default function IPDRPage() {
                       height: `${virtualRow.size}px`
                     }}
                   >
-                    <div><span className="font-mono text-sm text-cyber-text">{record.source_number || 'Unknown'}</span></div>
-                    <div><span className="font-mono text-sm text-cyber-text">{record.destination_number || 'Unknown'}</span></div>
+                    <div>
+                      <span className="font-mono text-xs text-cyber-text block truncate">{record.source_number || 'Unknown'}</span>
+                      {record.operator && record.operator !== 'unknown' && (
+                        <span className="text-[10px] uppercase text-cyber-accent font-mono">{record.operator}</span>
+                      )}
+                    </div>
+                    <div>
+                      <span className="font-mono text-xs text-cyber-text block truncate">
+                        {record.destination_number || 'Unknown'}
+                        {record.destination_port ? `:${record.destination_port}` : ''}
+                      </span>
+                      {record.app_name && (
+                        <span className="text-[10px] text-cyber-muted truncate block">{record.app_name}</span>
+                      )}
+                    </div>
                     <div>
                       <span className={cn('cyber-badge text-[10px]',
-                        record.call_type === 'voice' && 'badge-success',
-                        record.call_type === 'sms' && 'badge-warning',
-                        record.call_type === 'data' && 'badge-info'
+                        record.call_type === 'voice' ? 'badge-success' :
+                        record.call_type === 'sms' ? 'badge-warning' :
+                        record.app_category === 'voip' ? 'badge-purple' :
+                        record.app_category === 'vpn' ? 'badge-danger' : 'badge-info'
                       )}>
-                        {record.call_type || 'unknown'}
+                        {record.app_category && record.app_category !== 'other' ? record.app_category : (record.call_type || 'data')}
                       </span>
                     </div>
                     <div><span className="text-xs text-cyber-muted">{formatDateTime(record.start_time)}</span></div>
@@ -489,13 +784,13 @@ export default function IPDRPage() {
                         {Math.floor((record.duration_seconds || 0) / 60)}m {(record.duration_seconds || 0) % 60}s
                       </span>
                     </div>
-                    <div><span className="text-xs font-mono text-cyber-muted">{record.cell_id}</span></div>
+                    <div><span className="text-xs font-mono text-cyber-muted">{record.cell_id || '-'}</span></div>
                     <div>
-                      <span className="text-xs text-cyber-text-dim flex items-center gap-1">
-                        <MapPin className="w-3 h-3" /> {record.cell_location}
+                      <span className="text-xs text-cyber-text-dim flex items-center gap-1 truncate">
+                        <MapPin className="w-3 h-3 flex-shrink-0" /> {record.cell_location || record.nat_public_ip || '-'}
                       </span>
                     </div>
-                    <div><span className="text-xs font-mono text-cyber-muted">{record.imei}</span></div>
+                    <div><span className="text-xs font-mono text-cyber-muted">{record.imei || '-'}</span></div>
                     <div>
                       <button 
                         className="p-1 hover:bg-cyber-surface rounded text-cyber-muted hover:text-red-400 transition-colors"
@@ -510,23 +805,122 @@ export default function IPDRPage() {
               })}
             </div>
           </div>
+          {totalBackendRecords > 0 && (
+            <div className="flex items-center justify-between px-4 py-2.5 border-t border-cyber-border bg-cyber-surface/40 text-xs text-cyber-muted">
+              <span>
+                Showing {((page - 1) * 500) + 1}–{Math.min(page * 500, totalBackendRecords)} of {totalBackendRecords.toLocaleString()} records
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1 rounded border border-cyber-border bg-cyber-bg disabled:opacity-40 hover:text-white flex items-center gap-1"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" /> Prev
+                </button>
+                <span className="font-mono">Page {page}</span>
+                <button
+                  disabled={page * 500 >= totalBackendRecords}
+                  onClick={() => setPage((p) => p + 1)}
+                  className="px-2.5 py-1 rounded border border-cyber-border bg-cyber-bg disabled:opacity-40 hover:text-white flex items-center gap-1"
+                >
+                  Next <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         /* Pattern Analysis */
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Suspicious Patterns */}
-          <div className="cyber-card-flat">
-            <h3 className="text-sm font-semibold text-white flex items-center gap-2 mb-4">
+          <div className="cyber-card-flat space-y-5">
+            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-400" />
               Suspicious Patterns Detected
             </h3>
+
+            {/* Pattern Breakdown Graph */}
+            <div className="bg-cyber-bg p-3 rounded-lg border border-cyber-border">
+              <p className="text-[11px] text-cyber-muted uppercase tracking-wider mb-2">Pattern & Anomaly Breakdown</p>
+              <div className="h-44">
+                <Bar
+                  data={{
+                    labels: ['Late-Night (22-05h)', 'Long (>30m)', 'Tower Switches', 'VOIP', 'VPN/Tor'],
+                    datasets: [
+                      {
+                        label: 'Detected Events',
+                        data: [
+                          analysisData.patternMetrics.lateNight,
+                          analysisData.patternMetrics.longDuration,
+                          analysisData.patternMetrics.towerSwitches,
+                          analysisData.patternMetrics.voipHits,
+                          analysisData.patternMetrics.vpnHits,
+                        ],
+                        backgroundColor: [
+                          'rgba(239, 68, 68, 0.7)',
+                          'rgba(245, 158, 11, 0.7)',
+                          'rgba(6, 182, 212, 0.7)',
+                          'rgba(168, 85, 247, 0.7)',
+                          'rgba(244, 63, 94, 0.7)',
+                        ],
+                        borderRadius: 6,
+                      },
+                    ],
+                  }}
+                  options={{
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { display: false } },
+                    scales: {
+                      x: { ticks: { color: '#94a3b8', font: { size: 10 } }, grid: { display: false } },
+                      y: { ticks: { color: '#94a3b8', font: { size: 10 } }, grid: { color: 'rgba(148,163,184,0.1)' } },
+                    },
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* 24-Hour Activity Pattern Graph */}
+            <div className="bg-cyber-bg p-3 rounded-lg border border-cyber-border">
+              <p className="text-[11px] text-cyber-muted uppercase tracking-wider mb-2">
+                24-Hour Pattern (Amber = Late-Night Window)
+              </p>
+              <div className="h-36">
+                <Bar
+                  data={{
+                    labels: Array.from({ length: 24 }, (_, h) => `${h}h`),
+                    datasets: [
+                      {
+                        label: 'Events',
+                        data: analysisData.hourlyCounts,
+                        backgroundColor: Array.from({ length: 24 }, (_, h) =>
+                          h >= 22 || h <= 5 ? 'rgba(245, 158, 11, 0.75)' : 'rgba(6, 182, 212, 0.65)'
+                        ),
+                        borderRadius: 3,
+                      },
+                    ],
+                  }}
+                  options={{
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { display: false } },
+                    scales: {
+                      x: { ticks: { color: '#94a3b8', font: { size: 9 } }, grid: { display: false } },
+                      y: { ticks: { color: '#94a3b8', font: { size: 9 } }, grid: { color: 'rgba(148,163,184,0.1)' } },
+                    },
+                  }}
+                />
+              </div>
+            </div>
+
             <div className="space-y-3">
               {analysisData.patterns.map((p, i) => (
                 <div key={i} className="flex items-start gap-3 p-3 bg-cyber-bg rounded-lg border border-cyber-border">
                   <AlertTriangle className={cn('w-4 h-4 flex-shrink-0 mt-0.5',
                     p.risk === 'high' ? 'text-red-400' : p.risk === 'medium' ? 'text-amber-400' : 'text-green-400'
                   )} />
-                  <div>
+                  <div className="flex-1">
                     <p className="text-sm text-cyber-text">{p.pattern}</p>
                     <p className="text-xs text-cyber-muted mt-0.5">{p.details}</p>
                   </div>

@@ -138,44 +138,46 @@ function OSINTContent() {
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-theme(spacing.16))] -m-6 animate-in">
-      <div className="flex items-center justify-between px-6 py-4 border-b border-cyber-border/30 bg-cyber-bg/50">
+    <div className="flex flex-col h-[calc(100vh-theme(spacing.16))] -m-6">
+      <div className="flex items-center justify-between px-6 py-3.5 border-b border-[#1f232d] bg-[#0c0e13]">
         <div>
-          <h1 className="text-xl font-bold text-white flex items-center gap-2">
-            <Globe className="w-6 h-6 text-cyber-accent" /> 
-            Osint Lab
+          <h1 className="text-lg font-semibold text-white flex items-center gap-2">
+            <Globe className="w-4 h-4 text-[#3b82f6]" /> 
+            OSINT Lab
           </h1>
-          <p className="text-xs text-cyber-muted mt-0.5">Open Source Intelligence automation</p>
+          <p className="text-xs text-[#6b7280] mt-0.5">Open Source Intelligence automation engine</p>
         </div>
         
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-cyber-muted" />
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#6b7280]" />
             <input
               type="text"
+              aria-label="Enter IP, Domain, or Hash"
               placeholder="Enter IP, Domain, or Hash..."
               value={targetInput}
               onChange={(e) => setTargetInput(e.target.value)}
-              className="cyber-input pl-9 h-10 w-64 text-sm"
+              className="cyber-input pl-9 h-9 w-64 text-xs font-mono"
               onKeyDown={(e) => e.key === 'Enter' && handleGenerateReport()}
             />
           </div>
           <button 
-            className="cyber-btn flex items-center gap-2 h-10 px-4"
+            type="button"
+            className="cyber-btn-primary h-9 px-3.5 text-xs"
             onClick={handleGenerateReport}
           >
-            <FileText className="w-4 h-4" />
+            <FileText className="w-3.5 h-3.5" />
             Generate Target Report
           </button>
         </div>
       </div>
       
       {/* osintfootprints Iframe */}
-      <div className="flex-1 bg-cyber-bg rounded-t-xl overflow-hidden m-6 mb-0 border border-cyber-border shadow-2xl relative">
+      <div className="flex-1 bg-[#090a0d] rounded-md overflow-hidden m-5 mb-4 border border-[#1f232d] relative">
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none -z-10">
-          <div className="flex flex-col items-center gap-3">
-            <Globe className="w-12 h-12 text-cyber-accent animate-pulse" />
-            <p className="text-cyber-muted font-mono text-sm">Connecting to osintfootprints Engine...</p>
+          <div className="flex flex-col items-center gap-2">
+            <Globe className="w-8 h-8 text-[#3b82f6]" />
+            <p className="text-[#6b7280] font-mono text-xs">Connecting to OsintFootprints Engine...</p>
           </div>
         </div>
         
@@ -189,17 +191,26 @@ function OSINTContent() {
 
       {/* Target Report Modal */}
       {showReport && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="bg-[#0b1021] border border-cyber-border/50 rounded-xl w-full max-w-4xl max-h-[90vh] overflow-hidden flex flex-col shadow-2xl shadow-cyan-900/20">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="osint-report-title"
+          onClick={() => setShowReport(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-[#0f1116] border border-[#1f232d] rounded-md w-full max-w-4xl max-h-[90vh] overflow-hidden flex flex-col"
+          >
             {/* Modal Header */}
-            <div className="flex items-center justify-between px-6 py-4 border-b border-cyber-border/50 bg-[#0d1326]">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-[#1f232d] bg-[#0c0e13]">
               <div className="flex items-center gap-3">
-                <div className="p-2 bg-cyan-500/10 rounded-lg">
-                  <FileSearch className="w-5 h-5 text-cyan-400" />
+                <div className="p-2 bg-[#161922] border border-[#1f232d] rounded-md">
+                  <FileSearch className="w-4 h-4 text-[#3b82f6]" />
                 </div>
                 <div>
-                  <h2 className="text-lg font-bold text-white">OSINT Target Report</h2>
-                  <p className="text-xs text-cyber-muted font-mono">Target: {reportTarget} | Status: Scan Complete</p>
+                  <h2 id="osint-report-title" className="text-base font-semibold text-white">OSINT Target Report</h2>
+                  <p className="text-xs text-[#6b7280] font-mono">Target: {reportTarget} · Status: Scan Complete</p>
                 </div>
               </div>
               <div className="flex items-center gap-3">

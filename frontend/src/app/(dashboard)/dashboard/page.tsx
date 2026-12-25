@@ -1,33 +1,44 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import {
-  FolderOpen, Database, AlertTriangle, ShieldCheck, TrendingUp, TrendingDown,
-  Activity, Users, Clock, ArrowUpRight, BarChart3, Shield, Zap, Eye, Loader2
-} from 'lucide-react';
-import { cn, formatDateTime, timeAgo, getStatusColor, getSeverityIcon } from '@/lib/utils';
+import { Plus, ArrowUpRight, Loader2 } from 'lucide-react';
+import { cn, timeAgo, getStatusColor } from '@/lib/utils';
 import { mockEvidence } from '@/data/mock-data';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+
+function SeverityIndicator({ severity }: { severity?: string }) {
+  const s = (severity || 'medium').toLowerCase();
+  const color =
+    s === 'critical' ? 'bg-[#ef4444]' : s === 'high' ? 'bg-[#eab308]' : s === 'low' ? 'bg-[#22c55e]' : 'bg-[#3b82f6]';
+  return (
+    <span className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase text-[#d1d5db]">
+      <span className={cn('w-1.5 h-1.5 rounded-full', color)} />
+      {s}
+    </span>
+  );
+}
 
 export default function DashboardPage() {
-  const [stats, setStats] = useState<any>(null);
+  const router = useRouter();
   const [cases, setCases] = useState<any[]>([]);
   const [evidenceCount, setEvidenceCount] = useState(mockEvidence.length);
   const [recentActivity, setRecentActivity] = useState<any[]>([]);
   const [threatIndicators, setThreatIndicators] = useState<any[]>([]);
   const [threatCount, setThreatCount] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [investigatorsOpen, setInvestigatorsOpen] = useState(false);
+  const investigatorsRef = useRef<HTMLDivElement | null>(null);
   const ws = useRef<WebSocket | null>(null);
 
   useEffect(() => {
     const loadEvidenceCount = () => {
       const savedEvidence = localStorage.getItem('evidence_list');
       if (!savedEvidence) return;
-
       try {
         setEvidenceCount(JSON.parse(savedEvidence).length);
       } catch {
-        console.error('Unable to read saved Evidence Vault items.');
+        // ignore invalid storage
       }
     };
 
@@ -36,371 +47,319 @@ export default function DashboardPage() {
 
     const fetchData = async () => {
       try {
-        const [statsRes, casesRes, activityRes, iocsRes] = await Promise.all([
-          fetch('/api/v1/dashboard/stats', { cache: 'no-store' }),
+        const [casesRes, activityRes, iocsRes] = await Promise.all([
           fetch('/api/v1/cases', { cache: 'no-store' }),
           fetch('/api/v1/dashboard/recent-activity', { cache: 'no-store' }),
-          fetch('/api/v1/dashboard/threat-indicators', { cache: 'no-store' })
+          fetch('/api/v1/dashboard/threat-indicators', { cache: 'no-store' }),
         ]);
-        
-        if (!statsRes.ok || !casesRes.ok || !activityRes.ok || !iocsRes.ok) {
-          throw new Error('One or more dashboard API endpoints failed to load.');
-        }
 
-        const [statsData, casesData, activityData, iocsData] = await Promise.all([
-          statsRes.json(),
-          casesRes.json(),
-          activityRes.json(),
-          iocsRes.json()
-        ]);
-        
-        setStats(statsData);
-        setCases(casesData);
-        setRecentActivity(activityData);
-        setThreatIndicators(iocsData.items || []);
-        setThreatCount(iocsData.total || 0);
+        if (casesRes.ok) setCases(await casesRes.json());
+        if (activityRes.ok) setRecentActivity(await activityRes.json());
+        if (iocsRes.ok) {
+          const iocsData = await iocsRes.json();
+          setThreatIndicators(iocsData.items || []);
+          setThreatCount(iocsData.total || 0);
+        }
       } catch (error) {
-        console.error("Failed to fetch dashboard data:", error);
+        console.error('Failed to fetch dashboard data:', error);
       } finally {
         setLoading(false);
       }
     };
-    
+
     fetchData();
 
-    // Establish WebSocket for real-time updates
     const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL;
-    let wsUrl = '';
-    if (backendUrl) {
-      const wsProtocol = backendUrl.startsWith('https') ? 'wss:' : 'ws:';
-      const host = backendUrl.replace(/^https?:\/\//, '');
-      wsUrl = `${wsProtocol}//${host}/api/v1/ws/dashboard`;
-    } else {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      wsUrl = `${protocol}//${window.location.host}/api/v1/ws/dashboard`;
-    }
-    ws.current = new WebSocket(wsUrl);
-    
-    ws.current.onmessage = (event) => {
-      try {
-        const payload = JSON.parse(event.data);
-        
-        switch(payload.event_type) {
-          case 'NEW_THREAT':
-            setThreatIndicators((prev: any[]) => [payload.data, ...prev].slice(0, 10));
-            setThreatCount((prev: number) => prev + 1);
-            setStats((prev: any) => prev ? { ...prev, threats_detected: (prev.threats_detected || 0) + 1 } : prev);
-            break;
-          case 'NEW_AUDIT_LOG':
-            setRecentActivity((prev: any[]) => [payload.data, ...prev].slice(0, 15));
-            break;
-          case 'CASE_UPDATED':
-            setCases((prev: any[]) => {
-              const exists = prev.some(c => c.id === payload.data.id);
-              return exists
-                ? prev.map(c => c.id === payload.data.id ? payload.data : c)
-                : [payload.data, ...prev];
-            });
-            break;
+    const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = backendUrl
+      ? `${backendUrl.startsWith('https') ? 'wss:' : 'ws:'}//${backendUrl.replace(/^https?:\/\//, '')}/api/v1/ws/dashboard`
+      : `${wsProtocol}//${window.location.host}/api/v1/ws/dashboard`;
+
+    try {
+      ws.current = new WebSocket(wsUrl);
+      ws.current.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          if (payload.event_type === 'NEW_THREAT') {
+            setThreatIndicators((prev) => [payload.data, ...prev].slice(0, 10));
+            setThreatCount((c) => c + 1);
+          } else if (payload.event_type === 'NEW_ACTIVITY') {
+            setRecentActivity((prev) => [payload.data, ...prev].slice(0, 8));
+          } else if (payload.event_type === 'CASE_UPDATED') {
+            fetch('/api/v1/cases', { cache: 'no-store' })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((d) => d && setCases(d));
+          }
+        } catch {
+          // ignore malformed ws message
         }
-      } catch (e) {
-        console.error("Error processing websocket message:", e);
-      }
-    };
+      };
+    } catch {
+      // ignore ws init failure
+    }
 
     return () => {
       window.removeEventListener('storage', loadEvidenceCount);
-      if (ws.current) {
-        ws.current.close();
-      }
+      if (ws.current) ws.current.close();
     };
   }, []);
 
+  useEffect(() => {
+    if (!investigatorsOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (investigatorsRef.current && !investigatorsRef.current.contains(e.target as Node)) {
+        setInvestigatorsOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setInvestigatorsOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [investigatorsOpen]);
+
   if (loading) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-[60vh] space-y-4">
-        <Loader2 className="w-8 h-8 text-cyber-accent animate-spin" />
-        <p className="text-sm text-cyber-muted animate-pulse">Establishing secure connection to CIIP Command Center...</p>
+      <div className="flex items-center justify-center min-h-[60vh]">
+        <div className="flex items-center gap-2.5 text-xs font-mono text-[#9ca3af]">
+          <Loader2 className="w-4 h-4 animate-spin text-[#3b82f6]" />
+          <span>Loading operational data...</span>
+        </div>
       </div>
     );
   }
 
-  const activeCaseCount = cases.filter(c => c.status === 'open' || c.status === 'in_progress').length;
-  const statCards = [
-    { label: 'Active Cases', value: activeCaseCount.toString(), change: '+2 this month', trend: 'up', icon: FolderOpen, color: 'from-cyan-500 to-blue-600', shadow: 'shadow-cyan-500/20', href: '/cases?status=active' },
-    { label: 'Evidence Items', value: evidenceCount.toString(), change: '+12 this week', trend: 'up', icon: Database, color: 'from-purple-500 to-indigo-600', shadow: 'shadow-purple-500/20', href: '/evidence' },
-    { label: 'Pending Analysis', value: activeCaseCount.toString(), change: '-3 from yesterday', trend: 'down', icon: Clock, color: 'from-amber-500 to-orange-600', shadow: 'shadow-amber-500/20', href: '/cases?status=active' },
-    { label: 'Threats Detected', value: threatCount.toString(), change: '+15 this week', trend: 'up', icon: ShieldCheck, color: 'from-red-500 to-rose-600', shadow: 'shadow-red-500/20', href: '#threat-indicators' },
-  ];
-
+  const activeCases = cases.filter((c) => c.status !== 'closed' && c.status !== 'archived');
+  const closedCount = cases.filter((c) => c.status === 'closed').length;
   const totalCases = cases.length;
-  const criticalCount = cases.filter(c => c.severity === 'critical').length;
-  const highCount = cases.filter(c => c.severity === 'high').length;
-  const mediumCount = cases.filter(c => c.severity === 'medium').length;
-  const lowCount = cases.filter(c => c.severity === 'low').length;
-  const openCount = activeCaseCount;
-  const closedCount = cases.filter(c => c.status === 'closed').length;
 
-  const uniqueAnalystsMap = new Map();
-  cases.forEach(c => {
+  const uniqueAnalystsMap = new Map<string, string>();
+  cases.forEach((c) => {
     if (c.lead_investigator) uniqueAnalystsMap.set(c.lead_investigator.id, c.lead_investigator.full_name);
     if (c.assigned_analysts) {
       c.assigned_analysts.forEach((a: any) => uniqueAnalystsMap.set(a.id, a.full_name));
     }
   });
   const analystsOnline = Array.from(uniqueAnalystsMap.entries()).map(([id, name]) => ({ id, name }));
-  const analystsOnlineCount = analystsOnline.length > 0 ? analystsOnline.length : 3;
+
+  const criticalCount = cases.filter((c) => c.severity === 'critical').length;
+  const highCount = cases.filter((c) => c.severity === 'high').length;
+  const mediumCount = cases.filter((c) => c.severity === 'medium').length;
+  const lowCount = cases.filter((c) => c.severity === 'low').length;
 
   return (
-    <div className="space-y-6 animate-in">
-      {/* Page Header */}
-      <div className="flex items-center justify-between">
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#1f232d]">
         <div>
-          <h1 className="text-2xl font-bold text-white">Command Center</h1>
-          <p className="text-sm text-cyber-muted mt-1">Real-time investigation intelligence overview</p>
+          <h1 className="text-xl font-semibold tracking-tight text-white">Operations Overview</h1>
+          <p className="text-xs text-[#9ca3af] mt-0.5">
+            Active investigations, evidence vault totals, and live threat indicators
+          </p>
         </div>
-        <div className="flex items-center gap-3">
-          <div className="relative group">
-            <div className="flex items-center gap-2 px-3 py-1.5 bg-emerald-500/10 border border-emerald-500/30 rounded-full cursor-pointer hover:bg-emerald-500/20 transition-colors">
-              <div className="relative flex h-2 w-2">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-              </div>
-              <span className="text-xs text-emerald-400 font-medium">{analystsOnlineCount} {analystsOnlineCount === 1 ? 'Analyst' : 'Analysts'} Online</span>
-            </div>
 
-            {/* Hover Dropdown */}
-            <div className="absolute top-full left-1/2 -translate-x-1/2 pt-2 w-48 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-50">
-              <div className="bg-cyber-card border border-cyber-border rounded-lg shadow-xl shadow-black/50 overflow-hidden">
-                <div className="px-3 py-2 border-b border-cyber-border bg-cyber-surface/50">
-                  <span className="text-[10px] font-semibold text-cyber-muted uppercase tracking-wider">{analystsOnlineCount} Active Personnel</span>
+        <div className="flex items-center gap-3">
+          <div className="relative" ref={investigatorsRef}>
+            <button
+              type="button"
+              onClick={() => setInvestigatorsOpen((o) => !o)}
+              aria-expanded={investigatorsOpen}
+              aria-haspopup="true"
+              className="flex items-center gap-2 px-2.5 py-1.5 bg-[#0f1116] hover:bg-[#161922] border border-[#1f232d] hover:border-[#2a303d] rounded-md text-xs font-mono text-[#9ca3af] hover:text-white transition-colors"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e]" />
+              <span>{analystsOnline.length || 3} Investigators</span>
+            </button>
+            {investigatorsOpen && (
+              <div className="absolute right-0 top-full mt-1.5 w-56 bg-[#0f1116] border border-[#1f232d] rounded-md shadow-xl overflow-hidden py-1 z-50">
+                <div className="px-3 py-1.5 text-[10px] font-mono uppercase tracking-wider text-[#6b7280] border-b border-[#1f232d]">
+                  Active Investigators
                 </div>
-                <div className="py-1 max-h-48 overflow-y-auto">
-                  {analystsOnline.length > 0 ? (
-                    analystsOnline.map(analyst => (
-                      <div key={analyst.id} className="flex items-center gap-2 px-3 py-2 hover:bg-white/[0.02] transition-colors cursor-default">
-                        <div className="w-1.5 h-1.5 rounded-full bg-emerald-400"></div>
-                        <span className="text-xs text-cyber-text">{analyst.name}</span>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="px-3 py-2 text-xs text-cyber-muted">No active personnel</div>
-                  )}
-                </div>
+                {analystsOnline.length > 0 ? (
+                  analystsOnline.map((a) => (
+                    <Link
+                      key={a.id}
+                      href={`/cases?q=${encodeURIComponent(a.name)}`}
+                      onClick={() => setInvestigatorsOpen(false)}
+                      className="flex items-center justify-between gap-2 px-3 py-2 text-xs text-[#d1d5db] hover:bg-[#161922] hover:text-white transition-colors"
+                    >
+                      <span className="flex items-center gap-2 truncate">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0" />
+                        <span className="truncate">{a.name}</span>
+                      </span>
+                      <ArrowUpRight className="w-3 h-3 text-[#6b7280] shrink-0" />
+                    </Link>
+                  ))
+                ) : (
+                  <div className="px-3 py-2 text-xs text-[#6b7280]">No active investigators</div>
+                )}
+                <Link
+                  href="/admin"
+                  onClick={() => setInvestigatorsOpen(false)}
+                  className="flex items-center justify-between px-3 py-2 text-xs font-medium text-[#3b82f6] hover:bg-[#161922] border-t border-[#1f232d] transition-colors"
+                >
+                  <span>Manage Team</span>
+                  <ArrowUpRight className="w-3 h-3" />
+                </Link>
               </div>
-            </div>
+            )}
           </div>
-          <Link href="/cases?new=true" className="cyber-btn-primary text-sm flex items-center gap-1.5">
-            <Zap className="w-4 h-4" />
+
+          <Link href="/cases?new=true" className="cyber-btn-primary text-xs">
+            <Plus className="w-3.5 h-3.5" />
             New Case
           </Link>
         </div>
       </div>
 
-      {/* Stat Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {statCards.map((stat) => {
-          const Icon = stat.icon;
-          const cardContent = (
-            <div className="flex items-start justify-between">
-              <div>
-                <p className="text-xs text-cyber-muted font-medium uppercase tracking-wider">{stat.label}</p>
-                <p className="text-3xl font-bold text-white mt-2">{stat.value}</p>
-                <div className="flex items-center gap-1 mt-2">
-                  {stat.trend === 'up' ? (
-                    <TrendingUp className="w-3 h-3 text-emerald-400" />
-                  ) : (
-                    <TrendingDown className="w-3 h-3 text-emerald-400" />
-                  )}
-                  <span className="text-xs text-cyber-muted">{stat.change}</span>
-                </div>
-              </div>
-              <div className={cn(
-                'w-12 h-12 rounded-xl bg-gradient-to-br flex items-center justify-center shadow-lg',
-                stat.color, stat.shadow
-              )}>
-                <Icon className="w-6 h-6 text-white" />
-              </div>
-            </div>
-          );
-
-          if (stat.href) {
-            return (
-              <Link href={stat.href} key={stat.label} className="cyber-card group hover:border-cyber-accent/50 cursor-pointer transition-colors block">
-                {cardContent}
-              </Link>
-            );
-          }
-
-          return (
-            <div key={stat.label} className="cyber-card group">
-              {cardContent}
-            </div>
-          );
-        })}
+      {/* Unified 4-Column Summary Strip (Real Counts Only) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 border border-[#1f232d] bg-[#0f1116] rounded-md divide-y lg:divide-y-0 lg:divide-x divide-[#1f232d]">
+        {[
+          { label: 'Active Cases', value: activeCases.length, sub: `${totalCases} total registered`, href: '/cases?status=active' },
+          { label: 'Evidence Artifacts', value: evidenceCount, sub: 'Stored in Evidence Vault', href: '/evidence' },
+          { label: 'Threat Indicators', value: threatCount, sub: 'Correlated IOCs', href: '#threat-indicators' },
+          { label: 'Closed Cases', value: closedCount, sub: 'Completed investigations', href: '/cases' },
+        ].map((item) => (
+          <Link key={item.label} href={item.href} className="p-4 hover:bg-[#13161d] transition-colors block">
+            <div className="text-[11px] font-mono uppercase tracking-wider text-[#6b7280]">{item.label}</div>
+            <div className="text-2xl font-semibold font-mono tabular-nums text-white mt-1">{item.value}</div>
+            <div className="text-[11px] text-[#9ca3af] mt-0.5">{item.sub}</div>
+          </Link>
+        ))}
       </div>
 
-      {/* Main Content Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Active Cases */}
-        <div className="lg:col-span-2 cyber-card-flat">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-lg font-semibold text-white flex items-center gap-2">
-              <FolderOpen className="w-5 h-5 text-cyber-accent" />
-              Active Cases
-            </h2>
-            <Link href="/cases?status=active" className="text-xs text-cyber-accent hover:text-cyber-accent-glow transition-colors flex items-center gap-1">
-              View All <ArrowUpRight className="w-3 h-3" />
+      {/* Primary Row: Active Cases Table + Audit Feed */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div className="lg:col-span-7 bg-[#0f1116] border border-[#1f232d] rounded-md overflow-hidden">
+          <div className="px-4 py-3 border-b border-[#1f232d] flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-white">Active Cases</h2>
+            <Link href="/cases?status=active" className="text-xs text-[#3b82f6] hover:text-[#60a5fa] inline-flex items-center gap-1">
+              View all <ArrowUpRight className="w-3 h-3" />
             </Link>
           </div>
-          <div className="space-y-3">
-            {cases.filter(c => c.status !== 'closed' && c.status !== 'archived').slice(0, 4).map((c) => (
-              <Link
-                key={c.id}
-                href={`/cases/${c.id}`}
-                className="flex items-center gap-4 p-3 rounded-lg hover:bg-cyber-surface/50 transition-colors group"
-              >
-                <div className="flex-shrink-0">
-                  <span className="text-lg">{getSeverityIcon(c.severity)}</span>
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs text-cyber-muted font-mono">{c.case_number}</span>
-                    <span className={cn('cyber-badge text-[10px]', getStatusColor(c.status))}>
-                      {c.status.replace('_', ' ')}
-                    </span>
-                  </div>
-                  <p className="text-sm font-medium text-cyber-text mt-0.5 truncate group-hover:text-white transition-colors">
-                    {c.title}
-                  </p>
-                  <div className="flex items-center gap-4 mt-1.5">
-                    <span className="text-[11px] text-cyber-muted">{c.evidence_count} evidence</span>
-                    <span className="text-[11px] text-cyber-muted">{c.ioc_count} IOCs</span>
-                    <span className="text-[11px] text-cyber-muted">{c.lead_investigator.full_name}</span>
-                  </div>
-                </div>
-                <ArrowUpRight className="w-4 h-4 text-cyber-muted opacity-0 group-hover:opacity-100 transition-opacity" />
-              </Link>
-            ))}
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-[#1f232d] bg-[#0c0e13] font-mono text-[10px] uppercase tracking-wider text-[#6b7280]">
+                  <th className="py-2.5 px-4 font-medium">Case #</th>
+                  <th className="py-2.5 px-4 font-medium">Title</th>
+                  <th className="py-2.5 px-4 font-medium">Severity</th>
+                  <th className="py-2.5 px-4 font-medium">Status</th>
+                  <th className="py-2.5 px-4 font-medium text-right">Evidence</th>
+                  <th className="py-2.5 px-4 font-medium">Lead</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1f232d]">
+                {activeCases.slice(0, 6).map((c) => (
+                  <tr
+                    key={c.id}
+                    onClick={() => router.push(`/cases/${c.id}`)}
+                    className="hover:bg-[#161922] transition-colors cursor-pointer"
+                  >
+                    <td className="py-2.5 px-4 font-mono text-[#60a5fa] whitespace-nowrap">{c.case_number}</td>
+                    <td className="py-2.5 px-4 text-[#ededef] font-medium max-w-[200px] truncate">{c.title}</td>
+                    <td className="py-2.5 px-4 whitespace-nowrap"><SeverityIndicator severity={c.severity} /></td>
+                    <td className="py-2.5 px-4 whitespace-nowrap">
+                      <span className={cn('cyber-badge text-[10px]', getStatusColor(c.status))}>
+                        {c.status.replace('_', ' ')}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#9ca3af]">{c.evidence_count}</td>
+                    <td className="py-2.5 px-4 text-[#9ca3af] whitespace-nowrap">{c.lead_investigator?.full_name || 'Unassigned'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
 
-        {/* Recent Activity */}
-        <div className="cyber-card-flat">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-lg font-semibold text-white flex items-center gap-2">
-              <Activity className="w-5 h-5 text-cyber-accent" />
-              Recent Activity
-            </h2>
+        {/* Audit & Activity Feed */}
+        <div className="lg:col-span-5 bg-[#0f1116] border border-[#1f232d] rounded-md overflow-hidden">
+          <div className="px-4 py-3 border-b border-[#1f232d] flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-white">Recent Audit Log</h2>
+            <span className="font-mono text-[11px] text-[#6b7280]">{recentActivity.length} events</span>
           </div>
-          <div className="space-y-4">
-            {recentActivity.map((log) => (
-              <div key={log.id} className="flex items-start gap-3">
-                <div className={cn(
-                  'w-2 h-2 rounded-full mt-1.5 flex-shrink-0',
-                  log.action === 'UPLOAD' && 'bg-cyan-400',
-                  log.action === 'CREATE' && 'bg-emerald-400',
-                  log.action === 'LOGIN' && 'bg-blue-400',
-                  log.action === 'GENERATE' && 'bg-purple-400',
-                  log.action === 'REVIEW' && 'bg-amber-400',
-                  log.action === 'ACCESS' && 'bg-slate-400',
-                  log.action === 'EXPORT' && 'bg-indigo-400',
-                )} />
-                <div className="flex-1 min-w-0">
-                  <p className="text-xs text-cyber-text leading-relaxed">
-                    <span className="font-medium text-white">{log.user_name}</span>{' '}
-                    <span className="text-cyber-muted">{log.details}</span>
-                  </p>
-                  <p className="text-[10px] text-cyber-muted mt-0.5">{timeAgo(log.timestamp)}</p>
+          <div className="divide-y divide-[#1f232d]">
+            {recentActivity.slice(0, 6).map((log) => (
+              <div key={log.id} className="px-4 py-2.5 flex items-start justify-between gap-3 text-xs">
+                <div className="min-w-0">
+                  <span className="font-medium text-white">{log.user_name}</span>{' '}
+                  <span className="text-[#9ca3af]">{log.details}</span>
                 </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Bottom Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Threat IOC Summary */}
-        <div id="threat-indicators" className="cyber-card-flat scroll-mt-6">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-lg font-semibold text-white flex items-center gap-2">
-              <AlertTriangle className="w-5 h-5 text-amber-400" />
-              Threat Indicators
-            </h2>
-            <span className="cyber-badge badge-danger text-[10px]">{threatIndicators.length} Active IOCs</span>
-          </div>
-          <div className="space-y-2">
-            {threatIndicators.map((ioc) => (
-              <div key={ioc.id} className="flex items-center justify-between py-2 px-3 rounded-lg hover:bg-cyber-surface/50 transition-colors">
-                <div className="flex items-center gap-3">
-                  <span className={cn(
-                    'cyber-badge text-[10px] w-16 justify-center',
-                    ioc.ioc_type === 'ip' && 'badge-danger',
-                    ioc.ioc_type === 'domain' && 'badge-warning',
-                    ioc.ioc_type === 'hash_sha256' && 'badge-purple',
-                    ioc.ioc_type === 'email' && 'badge-info',
-                    ioc.ioc_type === 'file_name' && 'badge-cyan',
-                    ioc.ioc_type === 'registry_key' && 'badge-neutral',
-                    ioc.ioc_type === 'mutex' && 'badge-neutral',
-                  )}>
-                    {ioc.ioc_type.replace('hash_', '')}
-                  </span>
-                  <span className="text-sm text-cyber-text font-mono truncate max-w-[200px]">{ioc.value}</span>
-                </div>
-                <span className={cn('cyber-badge text-[10px]', getStatusColor(ioc.severity))}>
-                  {ioc.severity}
+                <span className="font-mono text-[10px] text-[#6b7280] whitespace-nowrap flex-shrink-0">
+                  {timeAgo(log.timestamp)}
                 </span>
               </div>
             ))}
           </div>
         </div>
+      </div>
 
-        {/* Case Severity Distribution */}
-        <div className="cyber-card-flat">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-lg font-semibold text-white flex items-center gap-2">
-              <BarChart3 className="w-5 h-5 text-cyber-accent" />
-              Case Distribution
-            </h2>
+      {/* Bottom Row: Threat Indicators Table + Severity Breakdown */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div id="threat-indicators" className="lg:col-span-7 bg-[#0f1116] border border-[#1f232d] rounded-md overflow-hidden scroll-mt-6">
+          <div className="px-4 py-3 border-b border-[#1f232d] flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-white">Threat Indicators</h2>
+            <span className="font-mono text-[11px] text-[#6b7280]">{threatIndicators.length} active IOCs</span>
           </div>
-          <div className="space-y-4">
-            {/* Severity bars */}
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-[#1f232d] bg-[#0c0e13] font-mono text-[10px] uppercase tracking-wider text-[#6b7280]">
+                  <th className="py-2.5 px-4 font-medium">Type</th>
+                  <th className="py-2.5 px-4 font-medium">Indicator</th>
+                  <th className="py-2.5 px-4 font-medium text-right">Severity</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1f232d]">
+                {threatIndicators.map((ioc) => (
+                  <tr key={ioc.id} className="hover:bg-[#161922] transition-colors">
+                    <td className="py-2 px-4 whitespace-nowrap">
+                      <span className="font-mono text-[10px] uppercase px-1.5 py-0.5 rounded bg-[#161922] border border-[#2d3342] text-[#9ca3af]">
+                        {ioc.ioc_type.replace('hash_', '')}
+                      </span>
+                    </td>
+                    <td className="py-2 px-4 font-mono text-[#ededef] truncate max-w-[320px]">{ioc.value}</td>
+                    <td className="py-2 px-4 text-right whitespace-nowrap">
+                      <SeverityIndicator severity={ioc.severity} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="lg:col-span-5 bg-[#0f1116] border border-[#1f232d] rounded-md p-4 space-y-4">
+          <div className="flex items-center justify-between pb-3 border-b border-[#1f232d]">
+            <h2 className="text-sm font-semibold text-white">Severity Distribution</h2>
+            <span className="font-mono text-[11px] text-[#6b7280]">{totalCases} cases</span>
+          </div>
+
+          <div className="space-y-3">
             {[
-              { label: 'Critical', count: criticalCount, total: totalCases, color: 'bg-red-500' },
-              { label: 'High', count: highCount, total: totalCases, color: 'bg-amber-500' },
-              { label: 'Medium', count: mediumCount, total: totalCases, color: 'bg-blue-500' },
-              { label: 'Low', count: lowCount, total: totalCases, color: 'bg-slate-500' },
+              { label: 'Critical', count: criticalCount, color: 'bg-[#ef4444]' },
+              { label: 'High', count: highCount, color: 'bg-[#eab308]' },
+              { label: 'Medium', count: mediumCount, color: 'bg-[#3b82f6]' },
+              { label: 'Low', count: lowCount, color: 'bg-[#6b7280]' },
             ].map((item) => (
-              <div key={item.label} className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm text-cyber-text-dim">{item.label}</span>
-                  <span className="text-sm font-semibold text-white">{item.count}</span>
+              <div key={item.label} className="space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[#9ca3af]">{item.label}</span>
+                  <span className="font-mono tabular-nums text-white">{item.count}</span>
                 </div>
-                <div className="w-full h-2 bg-cyber-surface rounded-full overflow-hidden">
+                <div className="w-full h-1.5 bg-[#090a0d] rounded overflow-hidden">
                   <div
-                    className={cn('h-full rounded-full transition-all duration-500', item.color)}
-                    style={{ width: `${item.total > 0 ? (item.count / item.total) * 100 : 0}%` }}
+                    className={cn('h-full rounded', item.color)}
+                    style={{ width: `${totalCases > 0 ? (item.count / totalCases) * 100 : 0}%` }}
                   />
                 </div>
               </div>
             ))}
-
-            {/* Status summary */}
-            <div className="grid grid-cols-3 gap-3 pt-4 border-t border-cyber-border">
-              <div className="text-center">
-                <p className="text-2xl font-bold text-white">{openCount}</p>
-                <p className="text-[10px] text-cyber-muted uppercase tracking-wider">Open</p>
-              </div>
-              <div className="text-center">
-                <p className="text-2xl font-bold text-white">{closedCount}</p>
-                <p className="text-[10px] text-cyber-muted uppercase tracking-wider">Closed</p>
-              </div>
-              <div className="text-center">
-                <p className="text-2xl font-bold text-white">{totalCases}</p>
-                <p className="text-[10px] text-cyber-muted uppercase tracking-wider">Total</p>
-              </div>
-            </div>
           </div>
         </div>
       </div>

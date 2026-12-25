@@ -26,9 +26,9 @@ cases_db = [
         "assigned_analysts": [{"id": "usr-003", "full_name": "Aisha Patel"}],
         "created_at": "2026-05-12T08:30:00Z",
         "updated_at": "2026-07-16T10:00:00Z",
-        "evidence_count": 47,
-        "entity_count": 128,
-        "ioc_count": 89,
+        "evidence_count": 3,
+        "entity_count": 6,
+        "ioc_count": 5,
         "tags": ["APT", "supply-chain"]
     },
     {
@@ -43,9 +43,9 @@ cases_db = [
         "assigned_analysts": [{"id": "usr-003", "full_name": "Aisha Patel"}],
         "created_at": "2026-06-28T03:15:00Z",
         "updated_at": "2026-07-15T16:30:00Z",
-        "evidence_count": 32,
-        "entity_count": 54,
-        "ioc_count": 67,
+        "evidence_count": 3,
+        "entity_count": 2,
+        "ioc_count": 4,
         "tags": ["ransomware", "healthcare"]
     },
     {
@@ -60,9 +60,9 @@ cases_db = [
         "assigned_analysts": [{"id": "usr-003", "full_name": "Aisha Patel"}],
         "created_at": "2026-06-05T11:00:00Z",
         "updated_at": "2026-07-14T09:00:00Z",
-        "evidence_count": 23,
-        "entity_count": 42,
-        "ioc_count": 31,
+        "evidence_count": 1,
+        "entity_count": 1,
+        "ioc_count": 1,
         "tags": ["fraud", "BEC"]
     },
     {
@@ -77,9 +77,9 @@ cases_db = [
         "assigned_analysts": [{"id": "usr-001", "full_name": "Sarah Chen"}],
         "created_at": "2026-07-02T14:00:00Z",
         "updated_at": "2026-07-16T08:00:00Z",
-        "evidence_count": 15,
-        "entity_count": 28,
-        "ioc_count": 12,
+        "evidence_count": 1,
+        "entity_count": 1,
+        "ioc_count": 0,
         "tags": ["insider", "data-theft"]
     }
 ]

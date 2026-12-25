@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useState, useRef } from 'react';
-import { Upload, X, File, CheckCircle, AlertCircle, ShieldCheck, ArrowRight } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { Upload, X, File, CheckCircle, AlertCircle, ShieldCheck, ArrowRight, Download } from 'lucide-react';
 import Link from 'next/link';
 import { cn } from '@/lib/utils';
 import toast from 'react-hot-toast';
@@ -11,7 +11,23 @@ export default function SecureUpload() {
   const [file, setFile] = useState<File | null>(null);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [status, setStatus] = useState<'idle' | 'uploading' | 'success' | 'error'>('idle');
+  const [casesList, setCasesList] = useState<any[]>([]);
+  const [selectedCaseId, setSelectedCaseId] = useState<string>('case-001');
+  const [uploadedItem, setUploadedItem] = useState<any>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const backendBase = process.env.NEXT_PUBLIC_BACKEND_URL || '';
+    fetch(`${backendBase}/api/v1/cases`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (Array.isArray(data) && data.length > 0) {
+          setCasesList(data);
+          setSelectedCaseId(data[0].id);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const handleDrag = (e: React.DragEvent) => {
     e.preventDefault();
@@ -52,37 +68,40 @@ export default function SecureUpload() {
   const uploadFile = async () => {
     if (!file) return;
     setStatus('uploading');
-    
-    // Simulate upload progress since backend is not running
-    const interval = setInterval(() => {
-      setUploadProgress(prev => {
-        if (prev >= 95) {
-          clearInterval(interval);
-          return 95;
-        }
-        return prev + 5;
-      });
-    }, 100);
+    setUploadProgress(20);
 
     try {
-      // In a real scenario we use axios with onUploadProgress
-      // const formData = new FormData();
-      // formData.append('file', file);
-      // await axios.post('/api/analysis/upload', formData, ...);
+      const backendBase = process.env.NEXT_PUBLIC_BACKEND_URL || '';
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('case_id', selectedCaseId || 'case-001');
+      formData.append('description', `Uploaded via Upload Center: ${file.name}`);
 
-      // Simulate network request
-      await new Promise(resolve => setTimeout(resolve, 2000));
-      
-      clearInterval(interval);
+      setUploadProgress(60);
+      const res = await fetch(`${backendBase}/api/v1/evidence/upload`, {
+        method: 'POST',
+        body: formData,
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `Upload failed (${res.status})`);
+      }
+      const created = await res.json();
+      setUploadedItem(created);
+
+      // Sync to localStorage evidence_list as well
+      try {
+        const existing = JSON.parse(localStorage.getItem('evidence_list') || '[]');
+        const next = [created, ...(Array.isArray(existing) ? existing.filter((x: any) => x.id !== created.id) : [])];
+        localStorage.setItem('evidence_list', JSON.stringify(next));
+      } catch {}
+
       setUploadProgress(100);
       setStatus('success');
-      toast.success('Sample securely uploaded for analysis');
-      
-      // Removed auto-reset to allow user to click "View Analysis"
-    } catch (error) {
-      clearInterval(interval);
+      toast.success('Evidence uploaded and stored in Evidence Vault');
+    } catch (error: any) {
       setStatus('error');
-      toast.error('Failed to upload sample');
+      toast.error(error?.message || 'Failed to upload file');
     }
   };
 
@@ -94,6 +113,25 @@ export default function SecureUpload() {
           <h2 className="text-lg font-bold text-white">Secure Upload Portal</h2>
           <p className="text-xs text-cyber-muted">Submit malware samples for automated analysis</p>
         </div>
+      </div>
+
+      <div className="mb-4">
+        <label className="block text-xs font-medium text-cyber-muted mb-1.5 uppercase tracking-wider">Associated Case</label>
+        <select
+          className="cyber-input"
+          value={selectedCaseId}
+          onChange={(e) => setSelectedCaseId(e.target.value)}
+        >
+          {casesList.length > 0 ? (
+            casesList.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.case_number} — {c.title}
+              </option>
+            ))
+          ) : (
+            <option value="case-001">CIIP-2026-0147 — Default Case</option>
+          )}
+        </select>
       </div>
 
       <form 
@@ -177,12 +215,23 @@ export default function SecureUpload() {
             )}
 
             {status === 'success' && (
-              <Link 
-                href="/ransomware"
-                className="w-full cyber-btn-primary bg-emerald-500/20 text-emerald-400 border-emerald-500/50 hover:bg-emerald-500/30 py-3 flex justify-center mt-4 items-center gap-2"
-              >
-                View Analysis Report <ArrowRight className="w-4 h-4" />
-              </Link>
+              <div className="flex flex-wrap gap-2 mt-4">
+                <Link 
+                  href={uploadedItem?.id ? `/evidence?id=${uploadedItem.id}` : '/evidence'}
+                  className="flex-1 cyber-btn-primary bg-emerald-500/20 text-emerald-400 border-emerald-500/50 hover:bg-emerald-500/30 py-3 flex justify-center items-center gap-2"
+                >
+                  Open in Evidence Vault <ArrowRight className="w-4 h-4" />
+                </Link>
+                {uploadedItem?.id && (
+                  <a
+                    href={`${process.env.NEXT_PUBLIC_BACKEND_URL || ''}/api/v1/evidence/${uploadedItem.id}/file`}
+                    download={uploadedItem.file_name}
+                    className="cyber-btn-secondary py-3 px-4 flex items-center gap-2"
+                  >
+                    <Download className="w-4 h-4" /> Download
+                  </a>
+                )}
+              </div>
             )}
           </div>
         )}

@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useSearchParams, useRouter } from 'next/navigation';
 import {
   FolderOpen, Plus, Search, Filter, ArrowUpDown, ArrowUpRight,
-  Calendar, Tag, Users, MoreHorizontal, X, MapPin, Sparkles, PenLine, UploadCloud, LayoutGrid, Map, Trash2
+  Calendar, Tag, Users, MoreHorizontal, X, MapPin, Sparkles, PenLine, UploadCloud, LayoutGrid, List, Map, Trash2
 } from 'lucide-react';
 import { cn, formatDate, getStatusColor, getSeverityIcon } from '@/lib/utils';
 import { mockCases, mockEvidence, mockEntities, mockIOCs } from '@/data/mock-data';
@@ -38,7 +38,7 @@ function CasesPageContent() {
   const [statusFilter, setStatusFilter] = useState('All');
   const [severityFilter, setSeverityFilter] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
-  const [viewMode, setViewMode] = useState<'grid' | 'map'>('grid');
+  const [viewMode, setViewMode] = useState<'table' | 'grid' | 'map'>('table');
   const [showNewCase, setShowNewCase] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -130,6 +130,10 @@ function CasesPageContent() {
       // optional: replace URL to avoid sticky param
       // router.replace('/cases');
     }
+    const qParam = searchParams.get('q');
+    if (qParam !== null) {
+      setSearchQuery(qParam);
+    }
   }, [searchParams, router]);
 
   const filteredCases = casesList.filter((c) => {
@@ -140,7 +144,13 @@ function CasesPageContent() {
     }
     
     if (severityFilter !== 'All' && c.severity !== severityFilter.toLowerCase()) return false;
-    if (searchQuery && !c.title.toLowerCase().includes(searchQuery.toLowerCase()) && !c.case_number.toLowerCase().includes(searchQuery.toLowerCase())) return false;
+    if (searchQuery) {
+      const q = searchQuery.toLowerCase();
+      const matchesTitle = c.title?.toLowerCase().includes(q);
+      const matchesNumber = c.case_number?.toLowerCase().includes(q);
+      const matchesInvestigator = c.lead_investigator?.full_name?.toLowerCase().includes(q);
+      if (!matchesTitle && !matchesNumber && !matchesInvestigator) return false;
+    }
     return true;
   });
 
@@ -260,15 +270,15 @@ function CasesPageContent() {
   };
 
   return (
-    <div className="space-y-6 animate-in">
+    <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between pb-4 border-b border-[#1f232d]">
         <div>
-          <h1 className="text-2xl font-bold text-white flex items-center gap-3">
-            <FolderOpen className="w-7 h-7 text-cyber-accent" />
+          <h1 className="text-xl font-semibold tracking-tight text-white flex items-center gap-2.5">
+            <FolderOpen className="w-5 h-5 text-[#3b82f6]" />
             Cases
           </h1>
-          {!loading && <p className="text-sm text-cyber-muted mt-1">{casesList.length} total cases · {casesList.filter(c => c.status === 'in_progress' || c.status === 'open').length} active</p>}
+          {!loading && <p className="text-xs font-mono text-[#9ca3af] mt-1">{casesList.length} total cases · {casesList.filter(c => c.status === 'in_progress' || c.status === 'open').length} active</p>}
         </div>
         <button onClick={() => setShowNewCase(true)} className="cyber-btn-primary">
           <Plus className="w-4 h-4" />
@@ -321,17 +331,24 @@ function CasesPageContent() {
             ))}
           </div>
           {/* View Toggle */}
-          <div className="flex gap-1 bg-cyber-surface rounded-lg p-1 ml-auto">
+          <div className="flex gap-1 bg-cyber-surface rounded-md p-1 ml-auto border border-[#1f232d]">
+            <button
+              onClick={() => setViewMode('table')}
+              className={cn('p-1.5 rounded transition-colors', viewMode === 'table' ? 'bg-[#161922] text-white border border-[#2d3342]' : 'text-cyber-muted hover:text-cyber-text')}
+              title="Table View"
+            >
+              <List className="w-4 h-4" />
+            </button>
             <button
               onClick={() => setViewMode('grid')}
-              className={cn('p-1.5 rounded-md transition-all', viewMode === 'grid' ? 'bg-cyber-accent/10 text-cyber-accent border border-cyber-accent/30' : 'text-cyber-muted hover:text-cyber-text')}
+              className={cn('p-1.5 rounded transition-colors', viewMode === 'grid' ? 'bg-[#161922] text-white border border-[#2d3342]' : 'text-cyber-muted hover:text-cyber-text')}
               title="Grid View"
             >
               <LayoutGrid className="w-4 h-4" />
             </button>
             <button
               onClick={() => setViewMode('map')}
-              className={cn('p-1.5 rounded-md transition-all', viewMode === 'map' ? 'bg-cyber-accent/10 text-cyber-accent border border-cyber-accent/30' : 'text-cyber-muted hover:text-cyber-text')}
+              className={cn('p-1.5 rounded transition-colors', viewMode === 'map' ? 'bg-[#161922] text-white border border-[#2d3342]' : 'text-cyber-muted hover:text-cyber-text')}
               title="Map View"
             >
               <Map className="w-4 h-4" />
@@ -369,6 +386,68 @@ function CasesPageContent() {
               });
             })}
           />
+        </div>
+      ) : viewMode === 'table' ? (
+        <div className="cyber-card-flat overflow-x-auto p-0">
+          <table className="cyber-table">
+            <thead>
+              <tr>
+                <th>Case #</th>
+                <th>Title</th>
+                <th>Severity</th>
+                <th>Status</th>
+                <th>Investigator</th>
+                <th>Opened</th>
+                <th className="text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredCases.map((caseItem) => (
+                <tr key={caseItem.id} onClick={() => router.push(`/cases/${caseItem.id}`)}>
+                  <td><span className="font-mono text-xs text-[#60a5fa]">{caseItem.case_number}</span></td>
+                  <td>
+                    <div className="font-medium text-white truncate max-w-[280px]">{caseItem.title}</div>
+                  </td>
+                  <td>
+                    <span className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase text-[#d1d5db]">
+                      <span className={cn(
+                        'w-1.5 h-1.5 rounded-full',
+                        caseItem.severity === 'critical' ? 'bg-[#ef4444]' : caseItem.severity === 'high' ? 'bg-[#eab308]' : caseItem.severity === 'low' ? 'bg-[#22c55e]' : 'bg-[#3b82f6]'
+                      )} />
+                      {caseItem.severity}
+                    </span>
+                  </td>
+                  <td>
+                    <span className={cn('cyber-badge', getStatusColor(caseItem.status))}>
+                      {caseItem.status.replace('_', ' ')}
+                    </span>
+                  </td>
+                  <td className="text-xs text-[#9ca3af]">{caseItem.lead_investigator?.full_name || 'Unassigned'}</td>
+                  <td className="text-xs font-mono text-[#6b7280]">{formatDate(caseItem.created_at)}</td>
+                  <td className="text-right" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      className="text-cyber-muted hover:text-red-400 transition-colors p-1"
+                      title="Remove Case"
+                      onClick={async () => {
+                        try {
+                          const response = await fetch(`/api/v1/cases/${caseItem.id}`, { method: 'DELETE' });
+                          if (!response.ok) throw new Error(`Failed (${response.status})`);
+                          const updatedCases = casesList.filter((c) => c.id !== caseItem.id);
+                          setCasesList(updatedCases);
+                          localStorage.setItem('cases_list', JSON.stringify(updatedCases));
+                          toast.success(`Case ${caseItem.case_number} removed.`);
+                        } catch {
+                          toast.error('Failed to remove case.');
+                        }
+                      }}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -421,9 +500,12 @@ function CasesPageContent() {
                 <span className={cn('cyber-badge', getStatusColor(caseItem.status))}>
                   {caseItem.status.replace('_', ' ')}
                 </span>
-                <span className="flex items-center text-xs text-cyber-muted font-medium bg-cyber-bg px-2 py-0.5 rounded border border-cyber-border">
-                  {getSeverityIcon(caseItem.severity)}
-                  <span className="ml-1 capitalize">{caseItem.severity}</span>
+                <span className="flex items-center gap-1.5 text-xs text-cyber-muted font-medium bg-cyber-bg px-2 py-0.5 rounded border border-cyber-border">
+                  <span className={cn(
+                    'w-1.5 h-1.5 rounded-full',
+                    caseItem.severity === 'critical' ? 'bg-[#ef4444]' : caseItem.severity === 'high' ? 'bg-[#eab308]' : caseItem.severity === 'low' ? 'bg-[#22c55e]' : 'bg-[#3b82f6]'
+                  )} />
+                  <span className="capitalize">{caseItem.severity}</span>
                 </span>
               </div>
 
@@ -450,14 +532,15 @@ function CasesPageContent() {
               {(() => {
                 const mockCase = mockCases.find(m => m.case_number === caseItem.case_number);
                 const mockId = mockCase?.id;
-                
-                const newEvidenceForCase = localEvidence.filter(e => !mockEvidence.find(m => m.id === e.id) && (e.case_id === caseItem.id || e.case_id === caseItem.case_number || (mockId && e.case_id === mockId))).length;
-                const newEntitiesForCase = localEntities.filter(e => !mockEntities.find(m => m.id === e.id) && (e.case_id === caseItem.id || e.case_id === caseItem.case_number || (mockId && e.case_id === mockId))).length;
-                const newIOCsForCase = localIOCs.filter(i => !mockIOCs.find(m => m.id === i.id) && (i.case_id === caseItem.id || i.case_id === caseItem.case_number || (mockId && i.case_id === mockId))).length;
-                
-                const evCount = (caseItem.evidence_count ?? 0) + newEvidenceForCase;
-                const entCount = (caseItem.entity_count ?? 0) + newEntitiesForCase;
-                const iocCount = (caseItem.ioc_count ?? 0) + newIOCsForCase;
+
+                const matchesCase = (item: any) =>
+                  item.case_id === caseItem.id ||
+                  item.case_id === caseItem.case_number ||
+                  (mockId && item.case_id === mockId);
+
+                const evCount = localEvidence.filter(matchesCase).length;
+                const entCount = localEntities.filter(matchesCase).length;
+                const iocCount = localIOCs.filter(matchesCase).length;
 
                 return (
                   <div className="flex items-center gap-4 pt-4 border-t border-cyber-border">

@@ -21,18 +21,33 @@ def luhn_checksum(imei: str) -> bool:
 
 class IPDRBase(BaseModel):
     case_id: Optional[str] = None
+    source_file_id: Optional[str] = None
     timestamp: datetime
+    operator: Optional[str] = "unknown"
+    record_source: Optional[str] = "ipdr"
+    msisdn: Optional[str] = None
     source_identifier: str = Field(..., description="Source IP, Phone, or MAC")
     destination_identifier: Optional[str] = Field(None, description="Destination IP, Phone, or MAC")
+    source_ip: Optional[str] = None
+    source_port: Optional[int] = None
+    destination_ip: Optional[str] = None
+    destination_port: Optional[int] = None
+    nat_public_ip: Optional[str] = None
+    nat_public_port: Optional[int] = None
     protocol_type: Optional[str] = Field(None, description="Voice, SMS, Data, TCP, UDP")
+    protocol: Optional[str] = None
+    app_name: Optional[str] = None
+    app_category: Optional[str] = "other"
     duration_seconds: Optional[int] = Field(0, ge=0)
     cell_id: Optional[str] = None
+    cell_location: Optional[str] = None
     location_lat: Optional[float] = None
     location_lon: Optional[float] = None
     bytes_up: Optional[int] = Field(0, ge=0)
     bytes_down: Optional[int] = Field(0, ge=0)
     imei: Optional[str] = None
     imsi: Optional[str] = None
+    record_hash: Optional[str] = None
 
     @field_validator('imei')
     @classmethod

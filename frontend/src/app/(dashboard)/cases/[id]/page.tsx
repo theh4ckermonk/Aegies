@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { cn, formatDate, formatDateTime, formatFileSize, truncateHash, getStatusColor, getSeverityIcon, timeAgo } from '@/lib/utils';
+import { setActiveCase } from '@/lib/case-context';
 import {
   mockCases, mockEvidence, mockEntities, mockRelationships, mockTimeline,
   mockIOCs, mockCustody, mockAuditLogs, mockAIReports
@@ -44,8 +45,28 @@ export default function CaseDetailPage() {
   const [error, setError] = useState('');
 
   useEffect(() => {
+    let localEvidence: any[] = mockEvidence;
     const savedEvidence = localStorage.getItem('evidence_list');
-    setEvidenceList(savedEvidence ? JSON.parse(savedEvidence) : mockEvidence);
+    if (savedEvidence) {
+      try {
+        const parsed = JSON.parse(savedEvidence);
+        if (Array.isArray(parsed)) localEvidence = parsed;
+      } catch {
+        localEvidence = mockEvidence;
+      }
+    }
+    setEvidenceList(localEvidence);
+
+    const backendBase = process.env.NEXT_PUBLIC_BACKEND_URL || '';
+    fetch(`${backendBase}/api/v1/evidence?case_id=${encodeURIComponent(caseId)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((backendItems) => {
+        if (Array.isArray(backendItems) && backendItems.length > 0) {
+          const seen = new Set(backendItems.map((b: any) => b.id));
+          setEvidenceList([...backendItems, ...localEvidence.filter((l: any) => !seen.has(l.id))]);
+        }
+      })
+      .catch(() => {});
 
     const fetchCase = async () => {
       try {
@@ -53,6 +74,12 @@ export default function CaseDetailPage() {
         if (!res.ok) throw new Error('Case not found');
         const data = await res.json();
         setCaseData(data);
+        setActiveCase({
+          id: data.id,
+          case_number: data.case_number,
+          title: data.title,
+          investigator: data.lead_investigator?.full_name || 'Investigator',
+        });
       } catch (err: any) {
         setError(err.message || 'Failed to load case');
       } finally {
@@ -235,8 +262,12 @@ export default function CaseDetailPage() {
           <div>
             <div className="flex items-center gap-3 mb-2">
               <span className="text-sm font-mono text-cyber-accent">{caseData.case_number}</span>
-              <span className={cn('cyber-badge text-[10px]', getStatusColor(caseData.severity))}>
-                {getSeverityIcon(caseData.severity)} {caseData.severity}
+              <span className={cn('cyber-badge text-[10px] inline-flex items-center gap-1.5', getStatusColor(caseData.severity))}>
+                <span className={cn(
+                  'w-1.5 h-1.5 rounded-full',
+                  caseData.severity === 'critical' ? 'bg-[#ef4444]' : caseData.severity === 'high' ? 'bg-[#eab308]' : caseData.severity === 'low' ? 'bg-[#22c55e]' : 'bg-[#3b82f6]'
+                )} />
+                {caseData.severity}
               </span>
               <span className={cn('cyber-badge text-[10px]', getStatusColor(caseData.status))}>
                 {caseData.status.replace('_', ' ')}
@@ -488,7 +519,7 @@ export default function CaseDetailPage() {
                         title="Copy full value to clipboard"
                         onClick={() => {
                           navigator.clipboard.writeText(ioc.value);
-                          alert(`Copied ${ioc.value} to clipboard!`);
+                          toast.success(`Copied ${ioc.value} to clipboard`);
                         }}
                       >
                         <Copy className="w-3.5 h-3.5" />
@@ -574,6 +605,7 @@ export default function CaseDetailPage() {
                   <th>Hash ✓</th>
                   <th>Handler</th>
                   <th>Uploaded</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -586,10 +618,10 @@ export default function CaseDetailPage() {
                         <span className="text-sm text-cyber-text truncate max-w-[200px]">{ev.file_name}</span>
                       </div>
                     </td>
-                    <td><span className="cyber-badge badge-neutral text-[10px]">{ev.evidence_type.replace('_', ' ')}</span></td>
-                    <td><span className="text-xs font-mono text-cyber-text-dim">{formatFileSize(ev.file_size)}</span></td>
-                    <td><span className="text-[11px] font-mono text-cyber-muted">{truncateHash(ev.sha256_hash, 16)}</span></td>
-                    <td><span className={cn('cyber-badge text-[10px]', getStatusColor(ev.status))}>{ev.status}</span></td>
+                    <td><span className="cyber-badge badge-neutral text-[10px]">{(ev.evidence_type || 'other').replace('_', ' ')}</span></td>
+                    <td><span className="text-xs font-mono text-cyber-text-dim">{formatFileSize(ev.file_size || 0)}</span></td>
+                    <td><span className="text-[11px] font-mono text-cyber-muted">{truncateHash(ev.sha256_hash || '', 16)}</span></td>
+                    <td><span className={cn('cyber-badge text-[10px]', getStatusColor(ev.status || 'verified'))}>{ev.status || 'verified'}</span></td>
                     <td className="text-center">
                       {ev.hash_verified ? (
                         <CheckCircle className="w-4 h-4 text-emerald-400 inline" />
@@ -597,8 +629,31 @@ export default function CaseDetailPage() {
                         <XCircle className="w-4 h-4 text-red-400 inline" />
                       )}
                     </td>
-                    <td><span className="text-xs text-cyber-text-dim">{ev.handler}</span></td>
-                    <td><span className="text-xs text-cyber-muted">{formatDate(ev.upload_date)}</span></td>
+                    <td><span className="text-xs text-cyber-text-dim">{ev.handler || ev.acquired_by || 'Investigator'}</span></td>
+                    <td><span className="text-xs text-cyber-muted">{formatDate(ev.upload_date || ev.acquired_at || new Date().toISOString())}</span></td>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      <div className="flex items-center gap-1.5">
+                        {ev.has_file && (
+                          <>
+                            <a
+                              href={`${process.env.NEXT_PUBLIC_BACKEND_URL || ''}/api/v1/evidence/${ev.id}/file?inline=1`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[11px] text-emerald-300 hover:text-white bg-emerald-500/15 hover:bg-emerald-500/30 px-2 py-1 rounded inline-flex items-center gap-1"
+                            >
+                              <Eye className="w-3 h-3" /> Open
+                            </a>
+                            <a
+                              href={`${process.env.NEXT_PUBLIC_BACKEND_URL || ''}/api/v1/evidence/${ev.id}/file`}
+                              download={ev.file_name}
+                              className="text-[11px] text-cyan-300 hover:text-white bg-cyan-500/15 hover:bg-cyan-500/30 px-2 py-1 rounded inline-flex items-center gap-1"
+                            >
+                              <Download className="w-3 h-3" /> Download
+                            </a>
+                          </>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>
